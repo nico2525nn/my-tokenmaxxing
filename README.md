@@ -47,6 +47,7 @@ internal/sources/   one reader per agent, per-file cache
 internal/scan/      byte-level JSONL and zstd scanner
 internal/jsonx/     field extraction without a full parse
 internal/aggregate/ rollups, streaks
+internal/model/     shared data model
 internal/cache/     hashed, size-capped parse cache
 public/             dashboard UI and fonts
 ```
