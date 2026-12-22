@@ -2,6 +2,7 @@ package sources
 
 import (
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -79,6 +80,7 @@ func ReadReasonix() []cache.Tuple {
 		for _, file := range files {
 			raw, err := os.ReadFile(file)
 			if err != nil {
+				log.Printf("read reasonix file %s: %v", file, err)
 				continue
 			}
 			found := false
@@ -107,8 +109,12 @@ func ReadReasonix() []cache.Tuple {
 				if stamp == "" {
 					stamp = event.Stamp
 				}
+				date := localDate(stamp)
+				if date == "" {
+					continue
+				}
 				acc.add(
-					localDate(stamp),
+					date,
 					normalizeModel(model),
 					firstNonZero(usage.PromptTokens, usage.Input),
 					firstNonZero(usage.CompletionTokens, usage.Output),
@@ -125,7 +131,11 @@ func ReadReasonix() []cache.Tuple {
 			var document struct {
 				Usage *reasonixUsage `json:"usage"`
 			}
-			if json.Unmarshal(raw, &document) != nil || document.Usage == nil {
+			if err := json.Unmarshal(raw, &document); err != nil {
+				log.Printf("parse reasonix telemetry %s: %v", file, err)
+				continue
+			}
+			if document.Usage == nil {
 				continue
 			}
 			date := ""
@@ -196,10 +206,12 @@ func ReadOpenGrok() []cache.Tuple {
 	for _, file := range scan.Collect(dir, []string{"usage.json"}) {
 		raw, err := os.ReadFile(file)
 		if err != nil {
+			log.Printf("read opengrok file %s: %v", file, err)
 			continue
 		}
 		var session openGrokSession
-		if json.Unmarshal(raw, &session) != nil {
+		if err := json.Unmarshal(raw, &session); err != nil {
+			log.Printf("parse opengrok file %s: %v", file, err)
 			continue
 		}
 		for _, turn := range session.Turns {
@@ -302,10 +314,15 @@ func ReadDsh() []cache.Tuple {
 		}
 		raw, err := os.ReadFile(filepath.Join(dir, entry.Name()))
 		if err != nil {
+			log.Printf("read dsh projection %s: %v", entry.Name(), err)
 			continue
 		}
 		var projection dshProjection
-		if json.Unmarshal(raw, &projection) != nil || projection.Record == nil || projection.Record.Rows == nil {
+		if err := json.Unmarshal(raw, &projection); err != nil {
+			log.Printf("parse dsh projection %s: %v", entry.Name(), err)
+			continue
+		}
+		if projection.Record == nil || projection.Record.Rows == nil {
 			continue
 		}
 		rows := projection.Record.Rows
@@ -358,7 +375,7 @@ func dshModelFromLog(home, sessionID string) string {
 	}
 	sessionsDir := filepath.Join(home, "sessions")
 	var logPath string
-	_ = filepath.WalkDir(sessionsDir, func(path string, entry os.DirEntry, err error) error {
+	if err := filepath.WalkDir(sessionsDir, func(path string, entry os.DirEntry, err error) error {
 		if err != nil || logPath != "" {
 			return nil
 		}
@@ -376,13 +393,15 @@ func dshModelFromLog(home, sessionID string) string {
 			return filepath.SkipAll
 		}
 		return nil
-	})
+	}); err != nil {
+		log.Printf("find dsh session log for %s: %v", sessionID, err)
+	}
 	if logPath == "" {
 		return ""
 	}
 
 	model := ""
-	_ = scan.Lines(logPath, scan.New(`"request/context"`), func(line scan.Line) error {
+	if err := scan.Lines(logPath, scan.New(`"request/context"`), func(line scan.Line) error {
 		data, ok := jsonx.FindObject(line, "data")
 		if !ok {
 			return nil
@@ -391,6 +410,8 @@ func dshModelFromLog(home, sessionID string) string {
 			model = name
 		}
 		return nil
-	})
+	}); err != nil {
+		log.Printf("read dsh session log %s: %v", logPath, err)
+	}
 	return model
 }

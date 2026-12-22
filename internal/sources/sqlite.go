@@ -2,6 +2,7 @@ package sources
 
 import (
 	"database/sql"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,7 +24,10 @@ func homeDir() string {
 }
 
 // providerPrefix matches the vendor paths sources use in front of a model id.
-var providerPrefix = regexp.MustCompile(`^(openrouter|opencode-zen|opencode|anthropic|google|openai|deepseek|moonshotai|xiaomi|tencent|nemotron|minimax|gemma|nvidia)/+`)
+var providerPrefix = regexp.MustCompile(`^(openrouter|opencode-zen|opencode|anthropic|google|openai|deepseek|moonshotai|xiaomi|tencent|nemotron|minimax|gemma|nvidia|xai)/+`)
+
+// routerPrefix names aggregators that are never part of a model family name.
+var routerPrefix = regexp.MustCompile(`^(openrouter|opencode-zen|opencode)/+`)
 
 // normalizeModel collapses provider/path prefixes so one model stays one row.
 func normalizeModel(model string) string {
@@ -37,10 +41,13 @@ func normalizeModel(model string) string {
 			clean = strings.TrimSpace(clean[end+1:])
 		}
 	}
-	clean = providerPrefix.ReplaceAllString(clean, "")
-	// "deepseek/v4/flash" (path-like, no dashes) becomes "deepseek-v4-flash",
-	// while "deepseek-v4-flash" is left alone.
+	// "deepseek/v4/flash" (path-like, no dashes) becomes "deepseek-v4-flash"
+	// so it merges with the dash form other sources report. This runs before
+	// the provider strip, which would otherwise eat the family name and
+	// leave "v4-flash" as a separate row. Router prefixes are not family
+	// names, so they still come off first.
 	if strings.Contains(clean, "/") && !strings.Contains(clean, "-") {
+		clean = routerPrefix.ReplaceAllString(clean, "")
 		parts := strings.Split(clean, "/")
 		kept := parts[:0]
 		for _, part := range parts {
@@ -50,6 +57,7 @@ func normalizeModel(model string) string {
 		}
 		clean = strings.Join(kept, "-")
 	}
+	clean = providerPrefix.ReplaceAllString(clean, "")
 	return clean
 }
 
@@ -71,12 +79,16 @@ func ReadZCode() []cache.Tuple {
 	}
 	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
 	if err != nil {
+		log.Printf("open zcode db %s: %v", path, err)
 		return nil
 	}
 	defer db.Close()
 
 	rows, err := db.Query(zCodeQuery)
 	if err != nil {
+		// The file exists but the query failed: schema drift or corruption,
+		// not "ZCode is not installed". Say so instead of dropping the source.
+		log.Printf("query zcode db %s: %v", path, err)
 		return nil
 	}
 	defer rows.Close()
@@ -88,7 +100,8 @@ func ReadZCode() []cache.Tuple {
 			input, output, cacheRead, cacheCreate sql.NullInt64
 			total                                 sql.NullInt64
 		)
-		if rows.Scan(&day, &model, &input, &output, &cacheRead, &cacheCreate, &total) != nil {
+		if err := rows.Scan(&day, &model, &input, &output, &cacheRead, &cacheCreate, &total); err != nil {
+			log.Printf("scan zcode row: %v", err)
 			continue
 		}
 		name := model.String
@@ -96,6 +109,9 @@ func ReadZCode() []cache.Tuple {
 			name = "unknown"
 		}
 		acc.add(day.String, normalizeModel(name), input.Int64, output.Int64, cacheRead.Int64, cacheCreate.Int64)
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("read zcode rows: %v", err)
 	}
 	return acc.tuples()
 }

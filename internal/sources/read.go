@@ -263,6 +263,8 @@ func parseJobs(
 	if raw := os.Getenv("TOKENMAXXING_WORKERS"); raw != "" {
 		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
 			workers = parsed
+		} else {
+			log.Printf("ignoring invalid TOKENMAXXING_WORKERS=%q", raw)
 		}
 	}
 
@@ -307,10 +309,6 @@ func parseJobs(
 	}
 	perSource := map[string]time.Duration{}
 	trace := os.Getenv("TOKENMAXXING_TRACE") != ""
-	var traceErr func(string, error)
-	if trace {
-		traceErr = func(path string, err error) { log.Printf("chunk failed %s: %v", path, err) }
-	}
 
 	for range workers {
 		wg.Add(1)
@@ -321,22 +319,38 @@ func parseJobs(
 				if item.chunk {
 					usages, marks, err := codexChunk(item.path, item.start, item.end)
 					mu.Lock()
-					if err == nil {
-						entry := pending[item.owner]
-						entry.parts = append(entry.parts, codexPart{usages: usages, marks: marks})
-						if entry.complete() {
-							delete(pending, item.owner)
-							tuples := mergeCodexChunks(entry.parts)
-							fileCache.Put(entry.path, entry.mtimeMS, entry.size, tuples)
-							// A chunked file is one change, counted when it finishes.
-							changed++
-							mu.Unlock()
-							collect(item.source, tuples)
-							finishPlain(entry.path)
-							continue
+					entry := pending[item.owner]
+					if err != nil {
+						// A failed chunk dooms the whole file: merging the rest
+						// would silently undercount it. Still count the file as
+						// finished, or one unreadable rollout blocks the early
+						// snapshot for every other plain file.
+						log.Printf("read chunk %s [%d:%d]: %v", item.path, item.start, item.end, err)
+						alreadyFailed := entry == nil || entry.failed
+						if entry != nil {
+							entry.failed = true
 						}
-					} else if traceErr != nil {
-						traceErr(item.path, err)
+						mu.Unlock()
+						if !alreadyFailed {
+							finishPlain(item.owner)
+						}
+						continue
+					}
+					if entry == nil || entry.failed {
+						mu.Unlock()
+						continue
+					}
+					entry.parts = append(entry.parts, codexPart{usages: usages, marks: marks})
+					if entry.complete() {
+						delete(pending, item.owner)
+						tuples := mergeCodexChunks(entry.parts)
+						fileCache.Put(entry.path, entry.mtimeMS, entry.size, tuples)
+						// A chunked file is one change, counted when it finishes.
+						changed++
+						mu.Unlock()
+						collect(item.source, tuples)
+						finishPlain(entry.path)
+						continue
 					}
 					mu.Unlock()
 					continue
@@ -349,6 +363,8 @@ func parseJobs(
 				}
 				info, statErr := os.Stat(item.path)
 				if statErr != nil {
+					log.Printf("stat %s after parse: %v", item.path, statErr)
+					finishPlain(item.path)
 					continue
 				}
 				mu.Lock()
@@ -361,10 +377,12 @@ func parseJobs(
 				mu.Unlock()
 				if err == nil {
 					collect(item.source, tuples)
-					finishPlain(item.path)
 				} else {
-					println("read failed:", item.path, err.Error())
+					log.Printf("read %s: %v", item.path, err)
 				}
+				// Count failures as finished too: otherwise one unreadable
+				// file keeps the early snapshot from ever firing.
+				finishPlain(item.path)
 			}
 		}()
 	}

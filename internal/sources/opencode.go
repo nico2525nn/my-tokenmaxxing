@@ -2,6 +2,7 @@ package sources
 
 import (
 	"database/sql"
+	"log"
 	"os"
 	"path/filepath"
 
@@ -54,12 +55,16 @@ func ReadOpenCode() ([]cache.Tuple, bool) {
 	}
 	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro")
 	if err != nil {
+		log.Printf("open opencode db %s: %v", path, err)
 		return nil, false
 	}
 	defer db.Close()
 
 	rows, err := db.Query(openCodeQuery)
 	if err != nil {
+		// The file exists but the query failed: schema drift or corruption,
+		// not "OpenCode is not installed". Say so instead of dropping the source.
+		log.Printf("query opencode db %s: %v", path, err)
 		return nil, false
 	}
 	defer rows.Close()
@@ -71,7 +76,8 @@ func ReadOpenCode() ([]cache.Tuple, bool) {
 			input, output, cacheRead, cacheWrite sql.NullInt64
 			model                                sql.NullString
 		)
-		if rows.Scan(&created, &model, &input, &output, &reasoning, &cacheRead, &cacheWrite) != nil {
+		if err := rows.Scan(&created, &model, &input, &output, &reasoning, &cacheRead, &cacheWrite); err != nil {
+			log.Printf("scan opencode row: %v", err)
 			continue
 		}
 		date := localDateMillis(created.Int64)
@@ -83,6 +89,10 @@ func ReadOpenCode() ([]cache.Tuple, bool) {
 			name = "unknown"
 		}
 		acc.add(date, name, input.Int64, output.Int64+reasoning.Int64, cacheRead.Int64, cacheWrite.Int64)
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("read opencode rows: %v", err)
+		return acc.tuples(), false
 	}
 	return acc.tuples(), true
 }

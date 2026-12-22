@@ -51,6 +51,8 @@ func main() {
 	if raw := os.Getenv("TOKENMAXXING_GOGC"); raw != "" {
 		if value, err := strconv.Atoi(raw); err == nil {
 			debug.SetGCPercent(value)
+		} else {
+			log.Printf("ignoring invalid TOKENMAXXING_GOGC=%q: %v", raw, err)
 		}
 	} else {
 		debug.SetGCPercent(-1)
@@ -59,6 +61,8 @@ func main() {
 	if raw := os.Getenv("TOKENMAXXING_MEMLIMIT_MB"); raw != "" {
 		if value, err := strconv.Atoi(raw); err == nil && value > 0 {
 			memLimit = int64(value)
+		} else {
+			log.Printf("ignoring invalid TOKENMAXXING_MEMLIMIT_MB=%q", raw)
 		}
 	}
 	debug.SetMemoryLimit(memLimit << 20)
@@ -103,10 +107,15 @@ func main() {
 	// Precompress the files on the critical path so a page load costs one
 	// compressed response instead of a full read plus a compression pass.
 	assets := &assetCache{}
-	for _, name := range []string{"index.html"} {
-		if raw, readErr := os.ReadFile(filepath.Join(*publicDir, name)); readErr == nil {
-			assets.put("/"+name, raw)
+	for _, name := range []string{"index.html", "style.css", "engine.js", "app.js"} {
+		raw, readErr := os.ReadFile(filepath.Join(*publicDir, name))
+		if readErr != nil {
+			// Not fatal: the file server below still serves it uncompressed,
+			// but a missing asset means the page will not render as intended.
+			log.Printf("precompress %s: %v", name, readErr)
+			continue
 		}
+		assets.put("/"+name, raw)
 	}
 
 	files := http.FileServer(http.Dir(*publicDir))
@@ -243,10 +252,18 @@ func (s *store) refreshLoop(interval time.Duration, maxCacheBytes int64) {
 func readCached(path string) *model.Payload {
 	raw, err := os.ReadFile(path)
 	if err != nil {
+		if !os.IsNotExist(err) {
+			log.Printf("read cached snapshot %s: %v", path, err)
+		}
 		return nil
 	}
 	var payload model.Payload
-	if json.Unmarshal(raw, &payload) != nil || payload.Daily == nil {
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		log.Printf("cached snapshot %s is corrupt, ignoring it: %v", path, err)
+		return nil
+	}
+	if payload.Daily == nil {
+		log.Printf("cached snapshot %s has no daily rows, ignoring it", path)
 		return nil
 	}
 	return &payload
@@ -255,14 +272,20 @@ func readCached(path string) *model.Payload {
 func writeCached(path string, payload *model.Payload) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
+		log.Printf("marshal cached snapshot: %v", err)
 		return
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		log.Printf("create cache dir for %s: %v", path, err)
 		return
 	}
 	tmp := path + ".tmp"
-	if os.WriteFile(tmp, raw, 0o644) == nil {
-		_ = os.Rename(tmp, path)
+	if err := os.WriteFile(tmp, raw, 0o644); err != nil {
+		log.Printf("write cached snapshot %s: %v", tmp, err)
+		return
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		log.Printf("publish cached snapshot %s: %v", path, err)
 	}
 }
 
@@ -293,6 +316,7 @@ func intOr(key string, fallback int) int {
 		if _, err := fmt.Sscanf(value, "%d", &parsed); err == nil && parsed > 0 {
 			return parsed
 		}
+		log.Printf("ignoring invalid %s=%q, using %d", key, value, fallback)
 	}
 	return fallback
 }
@@ -303,6 +327,7 @@ func durationOr(key string, fallback time.Duration) time.Duration {
 		if _, err := fmt.Sscanf(value, "%d", &ms); err == nil && ms > 0 {
 			return time.Duration(ms) * time.Millisecond
 		}
+		log.Printf("ignoring invalid %s=%q, using %s", key, value, fallback)
 	}
 	return fallback
 }

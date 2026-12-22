@@ -2,7 +2,6 @@ package sources
 
 import (
 	"sort"
-	"sync"
 
 	"github.com/nico2525nn/my-tokenmaxxing/internal/cache"
 	"github.com/nico2525nn/my-tokenmaxxing/internal/jsonx"
@@ -129,8 +128,9 @@ type pendingFile struct {
 	size    int64
 	parts   []codexPart
 	want    int
+	// failed marks a file one of whose chunks could not be read; the remaining
+	// chunks are dropped instead of completing a partial merge.
+	failed bool
 }
 
 func (p *pendingFile) complete() bool { return len(p.parts) == p.want }
-
-var _ = sync.Mutex{}
